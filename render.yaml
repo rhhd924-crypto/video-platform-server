@@ -1,0 +1,19 @@
+# نشر اختياري على Render برابط جاهز دون دومين مخصص.
+# ملاحظة: قرص الخدمات المجانية مؤقت؛ للفيديوهات الدائمة فعّل Persistent Disk أو تخزينًا خارجيًا.
+services:
+  - type: web
+    name: video-platform-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    envVars:
+      - key: UPLOAD_PASSWORD
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "200"
+      # مفتاح حساب خدمة Firebase للإشعارات الفورية: الصقه سرًا في لوحة Render فقط
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: video-platform-3e6f4
