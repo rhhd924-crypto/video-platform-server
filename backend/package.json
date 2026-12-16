@@ -1,0 +1,12 @@
+{
+  "name": "video-platform-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend خفيف لمنصة فيديوهات عربية: رفع محمي بكلمة سر، بث Range، إشعارات أحداث وFCM اختياري",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node test/smoke.js"
+  },
+  "engines": { "node": ">=18" }
+}
