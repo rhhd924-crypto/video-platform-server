@@ -2,6 +2,9 @@
 /**
  * Backend منصة الفيديوهات — Node.js بدون أي مكتبات خارجية.
  * - قاعدة بيانات JSON على القرص (data/db.json) تكفي للبداية وتُنقل لاحقًا إلى PostgreSQL عند الحاجة.
+ * - التخزين الثابت: DATA_DIR لمجلد قاعدة البيانات وUPLOAD_DIR لمجلد الفيديوهات من متغيرات
+ *   البيئة إن وُجدا (مثل Railway Volume على /data)، وإلا data/ وuploads/ بجانب المشروع.
+ *   يُنشأ المجلدان تلقائيًا عند البدء.
  * - رفع فيديو محمي بكلمة سر من متغير البيئة UPLOAD_PASSWORD (لا توجد كلمة سر افتراضية في الكود).
  * - بث ملفات الفيديو مع دعم Range لتقديم/تأخير التشغيل.
  * - إشعارات: GET /api/events/latest للفحص الدوري من التطبيق + إشعار فوري FCM HTTP v1
@@ -66,12 +69,37 @@ function checkPassword(given) {
 function publicVideo(req, v) {
   const host = req.headers.host || ('localhost:' + PORT);
   const base = 'http://' + host;
+  if (v.type === 'youtube' && v.youtubeId) {
+    return {
+      id: v.id, type: 'youtube', youtubeId: v.youtubeId,
+      title: v.title, description: v.description, category: v.category,
+      views: v.views, createdAt: v.createdAt, durationSec: v.durationSec || null,
+      videoUrl: 'https://www.youtube.com/watch?v=' + encodeURIComponent(v.youtubeId),
+      embedUrl: 'https://www.youtube.com/embed/' + encodeURIComponent(v.youtubeId),
+      thumbnailUrl: 'https://img.youtube.com/vi/' + encodeURIComponent(v.youtubeId) + '/hqdefault.jpg'
+    };
+  }
   return {
-    id: v.id, title: v.title, description: v.description, category: v.category,
+    id: v.id, type: 'upload', youtubeId: null,
+    title: v.title, description: v.description, category: v.category,
     views: v.views, createdAt: v.createdAt, durationSec: v.durationSec || null,
     videoUrl: base + '/media/' + encodeURIComponent(v.fileName),
     thumbnailUrl: v.thumbName ? base + '/media/' + encodeURIComponent(v.thumbName) : null
   };
+}
+/** استخراج معرّف فيديو يوتيوب من روابط watch وyoutu.be وShorts وlive وembed. */
+function parseYouTubeId(input) {
+  let u;
+  try { u = new URL(String(input || '').trim()); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  const idOk = (id) => /^[A-Za-z0-9_-]{6,20}$/.test(id || '') ? id : null;
+  if (host === 'youtu.be') return idOk(u.pathname.split('/').filter(Boolean)[0]);
+  if (!['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) return null;
+  const parts = u.pathname.split('/').filter(Boolean);
+  if (parts[0] === 'watch') return idOk(u.searchParams.get('v'));
+  if (['shorts', 'live', 'embed', 'v'].includes(parts[0])) return idOk(parts[1]);
+  return null;
 }
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -322,6 +350,29 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (p === '/api/videos/youtube' && req.method === 'POST') {
+      if (!UPLOAD_PASSWORD) return sendJson(res, 503, { error: 'الإضافة غير مفعّلة: اضبط UPLOAD_PASSWORD في إعدادات السيرفر' });
+      let body;
+      try { body = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch { return sendJson(res, 400, { error: 'طلب غير صالح' }); }
+      const password = req.headers['x-upload-password'] || body.password || '';
+      if (!checkPassword(password)) return sendJson(res, 401, { error: 'كلمة سر الرفع غير صحيحة' });
+      const youtubeId = parseYouTubeId(body.url);
+      if (!youtubeId) return sendJson(res, 400, { error: 'رابط يوتيوب غير صالح' });
+      const title = String(body.title || '').trim();
+      if (!title) return sendJson(res, 400, { error: 'عنوان الفيديو مطلوب' });
+      const video = {
+        id: crypto.randomUUID(), type: 'youtube', youtubeId, title,
+        description: String(body.description || '').trim(),
+        category: String(body.category || 'عام').trim() || 'عام',
+        fileName: null, thumbName: null, views: 0, createdAt: Date.now(), durationSec: null
+      };
+      db.videos.push(video);
+      saveDb();
+      notifyFcm(video);
+      return sendJson(res, 201, { video: publicVideo(req, video) });
+    }
+
     if (p === '/api/videos' && req.method === 'POST') {
       if (!UPLOAD_PASSWORD) return sendJson(res, 503, { error: 'الرفع غير مفعّل: اضبط UPLOAD_PASSWORD في إعدادات السيرفر' });
       const buf = await readBody(req, MAX_UPLOAD_BYTES);
@@ -346,7 +397,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const video = {
-        id, title, description: (fields.description || '').trim(),
+        id, type: 'upload', title, description: (fields.description || '').trim(),
         category: (fields.category || 'عام').trim() || 'عام',
         fileName, thumbName, views: 0, createdAt: Date.now(),
         durationSec: fields.durationSec ? parseInt(fields.durationSec, 10) || null : null
@@ -400,5 +451,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  buildFcmMessage, createServiceAccountJwt, loadServiceAccount, notifyFcm, FCM_TOPIC
+  buildFcmMessage, createServiceAccountJwt, loadServiceAccount, notifyFcm, FCM_TOPIC,
+  parseYouTubeId, publicVideo
 };
